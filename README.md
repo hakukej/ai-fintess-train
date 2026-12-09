@@ -12,7 +12,7 @@ cp .env.example .env
 docker compose up --build -d
 ```
 
-Откройте http://localhost. При сборке скачивается MediaPipe, поэтому нужен интернет.
+Откройте http://localhost. Для localhost сертификат не нужен, камера работает. При сборке скачивается MediaPipe, поэтому нужен интернет.
 Если сборка упадёт на версии MediaPipe, поменяйте `MEDIAPIPE_VERSION` в `nginx/Dockerfile`.
 
 Демо-аккаунты (создаются, если `SEED_DEMO=true`):
@@ -64,11 +64,60 @@ node frontend/tests/pose.test.mjs
 ## Структура
 
 ```
-backend/app/     main.py (API), models.py, schemas.py, security.py, seed.py
-frontend/        index.html, app.js, guide.js, style.css
-frontend/pose/   tracker.js (повторы и оценка), figure.js (фигура), camera.js (MediaPipe и камера)
-frontend/tests/  тесты позы
-nginx/           конфиг и сборка MediaPipe
-docs/            диаграммы
-SECURITY.md      что защищено и что осталось
+backend/app/
+  main.py              сборка приложения, middleware, миграции при старте
+  deps.py              текущий пользователь и проверка ролей
+  services.py          общие функции: связи, заявки, журнал, блокировка входа
+  auth_routes.py       вход, регистрация, выход
+  training_routes.py   профиль, упражнения, сессии, планы
+  coaching_routes.py   уведомления, поиск, тренеры, заявки, чат
+  admin_routes.py      админка, журнал действий
+  models.py, schemas.py, security.py, database.py, seed.py, limits.py
+
+frontend/
+  app.js               оболочки, дашборды, вход, обработчики действий
+  core.js              состояние, переводы, api, утилиты
+  workout.js           тренировка: камера, счёт, эталон
+  coaching.js          тренер, заявки, чат
+  admin.js             админка
+  guide.js             гайды по упражнениям
+  pose/tracker.js      повторы, сглаживание, оценка техники
+  pose/figure.js       геометрия эталона и отрисовка фигуры
+  pose/camera.js       MediaPipe и камера
+  tests/pose.test.mjs  тесты позы
+nginx/                 конфиг и сборка MediaPipe
+docs/                  диаграммы
+SECURITY.md            что защищено и что осталось
 ```
+
+Тесты без браузера:
+
+```bash
+node frontend/tests/pose.test.mjs            # поза и счёт повторов
+ROLE=athlete node frontend/tests/screens.mjs  # экраны роли со стабами DOM (athlete, trainer, admin)
+```
+
+## С телефона
+
+Телефон и компьютер в одной Wi‑Fi сети. Камера в браузере работает только по HTTPS, поэтому сертификат создаётся автоматически.
+
+1. Узнайте IPv4 компьютера: `ipconfig` (Windows), `ipconfig getifaddr en0` (macOS), `hostname -I` (Linux). Допустим, это `192.168.0.12`.
+2. В `.env` укажите:
+   ```
+   LAN_IPS=192.168.0.12
+   COOKIE_SECURE=true
+   ```
+3. Запустите:
+   ```bash
+   docker compose up --build -d
+   ```
+   Сервис `certs` создаст локальный центр сертификации и сертификат для вашего IP. Ничего устанавливать на компьютере не нужно. Если что-то пошло не так: `docker compose logs certs`.
+4. Разрешите входящие подключения на портах 80 и 443 в файрволе. Windows спросит при первом запуске, выбирайте «Частные сети».
+5. Установите CA на телефон. Файл `nginx/certs/ca/ca.crt` перешлите себе (почта, мессенджер, USB).
+   - Android: Настройки → Безопасность → Дополнительно → Шифрование и учётные данные → Установить сертификат → Сертификат CA.
+   - iPhone: откройте файл и разрешите загрузку профиля в Настройках. Затем Основные → Об этом устройстве → Доверие сертификатам → включите для «AI Fitness Local CA».
+6. Откройте в браузере `https://192.168.0.12`. Камера должна запрашиваться без предупреждений.
+
+Если IP компьютера поменялся, поправьте `LAN_IPS` и снова выполните `docker compose up -d`. Сертификат сервера перевыпустится, CA останется тем же, поэтому на телефон заново ставить ничего не нужно.
+
+Логин и пароль в локальной сети идут через HTTPS. Сертификат выдан только для вашей машины и не годится для публичного сайта.

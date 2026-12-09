@@ -38,7 +38,7 @@ function legs(th, A) {
 function torso(H, lean) {
   const dir = v(Math.sin(lean * RAD), -Math.cos(lean * RAD));
   const S = add(H, mul(dir, TORSO));
-  return { S, N: add(S, mul(dir, 0.13)) };
+  return { S, N: add(S, mul(dir, HEAD_OFFSET)) };
 }
 
 function foot(A) {
@@ -73,22 +73,24 @@ function bodyLine(sh, an, line) {
   return { hp, kn: mid(hp, an), an, ...foot(an) };
 }
 
+const HEAD_OFFSET = 0.095;
+
 function headAlong(sh, hp) {
-  return add(sh, mul(unit(sub(sh, hp)), 0.13));
+  return add(sh, mul(unit(sub(sh, hp)), HEAD_OFFSET));
 }
 
 function pushup(th, line = 180) {
-  const wr = v(0.2, FLOOR);
+  const wr = v(0.3, FLOOR);
   const D = 2 * ARM * Math.sin(th * RAD / 2);
   const sh = v(wr.x, wr.y - D);
   const el = add(mid(sh, wr), v(-Math.sqrt(Math.max(0, ARM * ARM - (D / 2) ** 2)), 0));
-  const body = bodyLine(sh, v(0.86, FLOOR), line);
+  const body = bodyLine(sh, v(0.94, FLOOR), line);
   return { near: { sh, el, wr, nose: headAlong(sh, body.hp), ...body } };
 }
 
 function plank(line) {
-  const sh = v(0.14, FLOOR - 0.14), el = v(0.14, FLOOR), wr = v(0.28, FLOOR);
-  const body = bodyLine(sh, v(0.84, FLOOR), line);
+  const sh = v(0.3, FLOOR - 0.14), el = v(0.3, FLOOR), wr = v(0.44, FLOOR);
+  const body = bodyLine(sh, v(1.0, FLOOR), line);
   return { near: { sh, el, wr, nose: headAlong(sh, body.hp), ...body } };
 }
 
@@ -178,8 +180,10 @@ export function drawFigure(canvas, lm, opts = {}) {
     }
     BONES_NEAR.forEach(([a, b]) => seg(a, b, H * 0.034, main));
 
-    if (vis(0)) {
-      const n = P(0);
+    if (vis(0) && vis(11) && vis(12)) {
+      const n = P(0), s = mid(P(11), P(12));
+      g.strokeStyle = "rgba(244,236,232,.85)"; g.lineWidth = H * 0.03; g.lineCap = "round";
+      g.beginPath(); g.moveTo(s.x, s.y); g.lineTo(n.x, n.y); g.stroke();
       g.fillStyle = "rgba(244,236,232,.95)";
       g.beginPath(); g.arc(n.x, n.y, H * 0.05, 0, Math.PI * 2); g.fill();
     }

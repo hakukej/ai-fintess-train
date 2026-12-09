@@ -51,6 +51,39 @@ check("plank inside frame", inFrame(plankFor(180)));
 const feet = lm => Math.abs(lm[28].y - FLOOR) < 0.01 && Math.abs(lm[27].y - FLOOR) < 0.01;
 check("squat ankles on the floor", feet(poseFor("squat", 90)));
 
+function seeded(seed) {
+  let x = seed;
+  return () => {
+    x = (x * 1664525 + 1013904223) % 4294967296;
+    return x / 4294967296 - 0.5;
+  };
+}
+
+const jitter = (lm, rnd, amp) => lm.map(p => ({ ...p, x: p.x + rnd() * amp, y: p.y + rnd() * amp }));
+
+function runNoisy(code, depths, amp) {
+  const rnd = seeded(7);
+  const tr = new Tracker(code);
+  for (const depth of depths) {
+    for (let t = 0; t < 2400; t += 40) tr.update(jitter(poseFor(code, curve(depth, t / 2400)), rnd, amp), 40, FRAME_ASPECT);
+  }
+  return tr.summary();
+}
+
+check("squat with 1.5% jitter: still 5 reps", runNoisy("squat", [88, 96, 92, 85, 94], 0.015).reps === 5);
+check("pushup with 1.5% jitter: still 5 reps", runNoisy("pushup", [85, 90, 88, 92, 86], 0.015).reps === 5);
+
+const flicker = new Tracker("plank");
+for (let t = 0; t <= 10000; t += 40) {
+  const line = t % 3000 < 160 ? 150 : 178;
+  flicker.update(plankFor(line), 40);
+}
+check("plank: 160 ms dips are not counted as hip errors", flicker.summary().feedback === "good");
+
+const headIn = lm => lm[0].x >= 0.02 && lm[0].x <= 0.98 && lm[0].y >= 0.02;
+check("plank head inside frame", headIn(plankFor(180)));
+check("pushup head inside frame", headIn(poseFor("pushup", 90)));
+
 let failed = 0;
 for (const c of checks) {
   console.log(`${c.ok ? "ok  " : "FAIL"} ${c.name}`);

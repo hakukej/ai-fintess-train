@@ -41,6 +41,16 @@ services:
       retries: 5
     networks: [internal]
 
+  certs:
+    image: alpine:3.20
+    restart: "no"
+    environment:
+      LAN_IPS: ${LAN_IPS:-}
+    volumes:
+      - ./scripts/gen-certs.sh:/gen-certs.sh:ro
+      - ./nginx/certs:/out
+    command: sh -c "apk add --no-cache openssl >/dev/null && sh /gen-certs.sh"
+
   nginx:
     build:
       context: .
@@ -49,8 +59,13 @@ services:
     depends_on:
       backend:
         condition: service_healthy
+      certs:
+        condition: service_completed_successfully
     ports:
-      - "${HTTP_PORT:-80}:80"
+      - "0.0.0.0:${HTTP_PORT:-80}:80"
+      - "0.0.0.0:${HTTPS_PORT:-443}:443"
+    volumes:
+      - ./nginx/certs/tls:/etc/nginx/certs:ro
     read_only: true
     tmpfs: [/var/cache/nginx, /var/run]
     security_opt: ["no-new-privileges:true"]

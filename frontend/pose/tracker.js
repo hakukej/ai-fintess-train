@@ -39,6 +39,43 @@ const MEASURE = {
   plank: L => ({ main: bodyLine(L), aux: null }),
 };
 
+// One Euro фильтр на каждую координату. В покое сильно гасит дрожание,
+// при быстром движении почти не добавляет задержки (частота среза растёт со скоростью).
+const smoothingAlpha = (cutoff, dt) => 1 / (1 + 1 / (2 * Math.PI * cutoff) / dt);
+
+export class PoseSmoother {
+  constructor({ minCutoff = 2.0, beta = 8.0, dCutoff = 1.0 } = {}) {
+    this.minCutoff = minCutoff;
+    this.beta = beta;
+    this.dCutoff = dCutoff;
+    this.state = null;
+    this.lastMs = null;
+  }
+
+  apply(lm, tMs) {
+    const dt = this.lastMs == null ? 1 / 30 : Math.max(1e-3, (tMs - this.lastMs) / 1000);
+    this.lastMs = tMs;
+    if (!this.state) {
+      this.state = lm.map(p => ({ x: p.x, y: p.y, dx: 0, dy: 0, visibility: p.visibility ?? 0 }));
+      return lm.map((p, i) => ({ ...p, x: this.state[i].x, y: this.state[i].y }));
+    }
+    this.state = lm.map((p, i) => {
+      const q = this.state[i];
+      if ((p.visibility ?? 0) < 0.3) return { ...q, visibility: p.visibility ?? 0 };
+      const ad = smoothingAlpha(this.dCutoff, dt);
+      const dx = q.dx + ad * ((p.x - q.x) / dt - q.dx);
+      const dy = q.dy + ad * ((p.y - q.y) / dt - q.dy);
+      const cutoff = this.minCutoff + this.beta * Math.hypot(dx, dy);
+      const a = smoothingAlpha(cutoff, dt);
+      return { x: q.x + a * (p.x - q.x), y: q.y + a * (p.y - q.y), dx, dy, visibility: p.visibility };
+    });
+    return this.state.map((q, i) => ({ x: q.x, y: q.y, visibility: lm[i].visibility ?? 1 }));
+  }
+}
+
+const MIN_DOWN_MS = 250;   // короче — это шум, а не повтор
+const HOLD_GRACE_MS = 400; // на планке кратковременный сход с позы не считается ошибкой
+
 const lin = (x, good, bad) => Math.max(0, Math.min(100, 100 * (bad - x) / (bad - good)));
 
 export const DEFS = {
@@ -75,50 +112,73 @@ export class Tracker {
     this.goodMs = 0;
     this.lastTip = "good";
     this.lastAngle = null;
+    this.smoother = new PoseSmoother();
+    this.clockMs = 0;
+    this.downMs = 0;
+    this.badMs = 0;
+    this.badActive = false;
   }
 
   addTip(c) { this.tips[c] = (this.tips[c] || 0) + 1; }
 
-  update(lm, dtMs = 0, aspect = FRAME_ASPECT) {
+  update(rawLm, dtMs = 0, aspect = FRAME_ASPECT) {
+    this.clockMs += dtMs;
+    const lm = this.smoother.apply(rawLm, this.clockMs);
     const m = this.measure(toSquare(lm, aspect));
     if (m.main == null) { this.lastTip = "notVisible"; return this.snapshot(); }
     this.lastAngle = m.main;
     const d = this.def;
 
-    if (d.mode === "hold") {
-      const inPos = m.main >= d.good[0] && m.main <= d.good[1];
-      this.holdMs += dtMs;
-      if (inPos) {
-        this.goodMs += dtMs;
-        this.lastTip = "good";
-      } else {
-        this.lastTip = m.main < d.good[0] ? "hips_low" : "hips_high";
-        this.addTip(this.lastTip);
-      }
-      return this.snapshot();
-    }
+    if (d.mode === "hold") this.updateHold(m.main, dtMs, d);
+    else this.updateReps(m, dtMs, d);
+    return this.snapshot();
+  }
 
+  updateHold(angleDeg, dtMs, d) {
+    const inPos = angleDeg >= d.good[0] && angleDeg <= d.good[1];
+    this.holdMs += dtMs;
+    if (inPos) {
+      this.goodMs += dtMs;
+      this.badMs = 0;
+      this.badActive = false;
+      this.lastTip = "good";
+      return;
+    }
+    this.badMs += dtMs;
+    if (this.badMs < HOLD_GRACE_MS) return;
+    this.lastTip = angleDeg < d.good[0] ? "hips_low" : "hips_high";
+    if (!this.badActive) {
+      this.addTip(this.lastTip);
+      this.badActive = true;
+    }
+  }
+
+  updateReps(m, dtMs, d) {
     if (this.phase === "up") {
       if (m.main < d.down) {
         this.phase = "down";
+        this.downMs = 0;
         this.rep = { min: m.main, auxMin: m.aux ?? 180, auxMax: m.aux ?? 0 };
       }
-    } else {
-      this.rep.min = Math.min(this.rep.min, m.main);
-      if (m.aux != null) {
-        this.rep.auxMin = Math.min(this.rep.auxMin, m.aux);
-        this.rep.auxMax = Math.max(this.rep.auxMax, m.aux);
-      }
-      if (m.main > d.up) {
-        this.phase = "up";
-        this.reps++;
-        this.repScores.push(Math.round(d.score(this.rep)));
-        this.lastTip = d.tip(this.rep);
-        this.addTip(this.lastTip);
-        this.rep = null;
-      }
+      return;
     }
-    return this.snapshot();
+
+    this.downMs += dtMs;
+    this.rep.min = Math.min(this.rep.min, m.main);
+    if (m.aux != null) {
+      this.rep.auxMin = Math.min(this.rep.auxMin, m.aux);
+      this.rep.auxMax = Math.max(this.rep.auxMax, m.aux);
+    }
+    if (m.main <= d.up) return;
+
+    this.phase = "up";
+    const rep = this.rep;
+    this.rep = null;
+    if (this.downMs < MIN_DOWN_MS) return;
+    this.reps++;
+    this.repScores.push(Math.round(d.score(rep)));
+    this.lastTip = d.tip(rep);
+    this.addTip(this.lastTip);
   }
 
   snapshot() {
